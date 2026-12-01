@@ -710,7 +710,7 @@ def traducir_categoria_agrupada(items):
 
 def parsear_dos_campos(texto):
     """Extrae (titular, resumen) de una respuesta con etiquetas TITULAR:/RESUMEN:."""
-    m_t = re.search(r'(?i)TITULAR\s*[:.)]\s*(.+?)(?=(?i)\bRESUMEN\s*[:.)]|$)', texto, re.S)
+    m_t = re.search(r'(?i)TITULAR\s*[:.)]\s*(.+?)(?=\bRESUMEN\s*[:.)]|$)', texto, re.S)
     m_s = re.search(r'(?i)RESUMEN\s*[:.)]\s*(.+)$', texto, re.S)
     titulo = limpiar_bloque(m_t.group(1)) if m_t else limpiar_bloque(texto.splitlines()[0] if texto else '')
     resumen = limpiar_bloque(m_s.group(1)) if m_s else ''
