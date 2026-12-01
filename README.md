@@ -26,8 +26,8 @@ con un modelo local pequeño que no sostiene contratos rígidos de JSON.
 
 ## 🛡️ Todo corre en local (cero API)
 
-| :--- | :--- | :--- |
 | **Pieza** | **Herramienta** | **Dónde** |
+| :--- | :--- | :--- |
 | Noticias | RSS (fuentes públicas) | local |
 | Clima | open-meteo | local (HTTP público, sin clave) |
 | Traducción y resumen | Salamandra-2B-Instruct (GGUF) servido por `llama-server` | local (`127.0.0.1:8092`) |
@@ -125,8 +125,8 @@ guion en varias notas.
 Primera pasada completa: 16 noticias (2 por categoría, 8 categorías), sin enviar nada a Telegram.
 Informe detallado en `data/logs/translate_local_20261201.json`.
 
-| :--- | :--- | :--- |
 | **Métrica** | **Local (diseño nuevo)** | **Diseño viejo (JSON, 1 llamada)** |
+| :--- | :--- | :--- |
 | Noticias procesadas | 16 | 14 |
 | Con texto plantilla del enunciado | 0 | 8 |
 | Titulares sin traducir (en inglés) | 1 | 3 |
@@ -235,8 +235,8 @@ Si este workflow te ahorra tiempo cada mañana y querés apoyar el desarrollo, p
 
 ## 🔗 Otros proyectos del autor
 
-| :--- | :--- |
 | **Proyecto** | **Descripción** |
+| :--- | :--- |
 | **[mcp-scientific-rag](https://github.com/davinson-pezo/mcp-scientific-rag)** | RAG 100% local para procesar literatura científica con MCP |
 | **[hermes-pixel-ui](https://github.com/davinson-pezo/hermes-pixel-ui)** | Dashboard pixel-art para visualizar sesiones de Hermes Agent |
 | **[jarvis](https://github.com/davinson-pezo/jarvis)** | Asistente de voz AI multi-plataforma inspirado en Iron Man |
@@ -245,8 +245,8 @@ Si este workflow te ahorra tiempo cada mañana y querés apoyar el desarrollo, p
 
 ## 👤 Autor
 
-| :--- | :--- |
 | **Autor** | Dr. Davinson Pezo — Scientific Consultant |
+| :--- | :--- |
 | **GitHub** | [@davinson-pezo](https://github.com/davinson-pezo) |
 | **Website** | [dataquorum.net](https://dataquorum.net) |
 
