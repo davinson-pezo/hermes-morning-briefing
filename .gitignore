@@ -1,65 +1,57 @@
-# Hermes Morning Briefing - .gitignore
+# Hermes Morning Briefing (edicion local) - .gitignore
 
+# ------------------------------------------------------------------
+# Modelo local (Salamandra-2B GGUF, ~1,4 GB). NUNCA al repositorio.
+# ------------------------------------------------------------------
+models/
+
+# ------------------------------------------------------------------
+# Datos y salidas generadas por el pipeline (se recrean en cada pasada).
+# ------------------------------------------------------------------
+data/
+output/
+
+# ------------------------------------------------------------------
+# Temporales y copias de seguridad
+# ------------------------------------------------------------------
+*.bak
+*.tmp
+*.pre-fix.bak
+*.old
+*.log
+
+# ------------------------------------------------------------------
 # Python
+# ------------------------------------------------------------------
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
-.Python
 venv/
 env/
 ENV/
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
 .eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
 *.egg-info/
-.installed.cfg
-*.egg
 
-# Configuración con API keys
-config.yaml
+# ------------------------------------------------------------------
+# Configuracion con credenciales (aqui no hay ninguna, por costumbre)
+# ------------------------------------------------------------------
 .env
 *.env
 
-# Datos temporales
-data/raw/*.json
-data/translated/*.json
-data/logs/*.log
-data/logs/*.txt
-data/logs/debug_*
-
-# Outputs (opcional - si querés mantener histórico en git, comentar estas líneas)
-output/markdown/*.md
-output/audio/*.ogg
-output/audio/*.txt
-output/audio/*.aiff
-
+# ------------------------------------------------------------------
 # macOS
+# ------------------------------------------------------------------
 .DS_Store
 **/.DS_Store
 .AppleDouble
 .LSOverride
 
+# ------------------------------------------------------------------
 # IDE
+# ------------------------------------------------------------------
 .idea/
 .vscode/
 *.swp
 *.swo
 *~
-
-# Testing
-.pytest_cache/
-.coverage
-htmlcov/
-
-# Documentation builds
-docs/_build/

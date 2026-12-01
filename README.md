@@ -1,534 +1,192 @@
-# 🎙️ Hermes Morning Briefing
+# Hermes Morning Briefing — edición local
 
-**Workflow automatizado para generar briefings matutinos con noticias, clima y audio tipo locutor de radio.**
+Briefing matutino que se genera **enteramente en local**: recoge noticias por RSS, trae el clima,
+traduce y resume con un modelo pequeño que corre en la propia máquina, y produce un texto en
+markdown más una nota de voz con el resumen locutado. Sin ninguna API de pago ni servicio de
+traducción en la nube.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
-[![Status](https://img.shields.io/badge/status-production-green)](https://github.com/davinson-pezo/hermes-morning-briefing)
-[![Telegram](https://img.shields.io/badge/delivery-Telegram-26A5E4?logo=telegram)](https://telegram.org)
+Esta es la edición local del *Hermes Morning Briefing*. Hereda de la edición anterior la recogida
+de noticias y el montaje del audio, y **rehace por completo el paso de traducción** para que
+funcione con un modelo local pequeño que no sostiene contratos rígidos de JSON.
 
----
+## Todo corre en local (cero API)
 
-## 📋 Descripción
+| Pieza | Herramienta | Dónde |
+|---|---|---|
+| Noticias | RSS (fuentes públicas) | local |
+| Clima | open-meteo | local (HTTP público, sin clave) |
+| Traducción y resumen | Salamandra-2B-Instruct (GGUF) servido por `llama-server` | local (`127.0.0.1:8092`) |
+| Voz de la nota | edge-tts, voz `es-ES-XimenaNeural` | local |
+| Markdown y montaje del guion | Python puro (biblioteca estándar) | local |
 
-Sistema automatizado que cada mañana (Lun-Vie, 8:00 AM):
+No se usa la API de Nous ni ningún otro servicio de LLM en la nube. No hay claves API en el código
+ni en la configuración.
 
-1. **Obtiene noticias** de 7 categorías vía RSS feeds
-2. **Traduce con IA** (Qwen 3.5 Cloud / Gemini)
-3. **Genera audio** tipo locutor de radio (macOS TTS / Edge TTS)
-4. **Envía a Telegram** (texto formateado + voice bubble con barra de progreso)
+## El modelo
 
-**Tiempo total:** ~30-40 segundos  
-**Formato de salida:** Markdown + Audio OGG/Opus 48kHz  
-**Entrega:** Telegram (texto + audio)
+- **Salamandra-2B-Instruct**, GGUF **Q4_K_M** (~1,4 GB), en
+  `models/salamandra-2b-instruct.Q4_K_M.gguf`.
+- Se sirve con `llama-server` (llama.cpp) en `127.0.0.1:8092`, con alias `salamandra-2b`.
+- El fichero del modelo **no se versiona** (está en `.gitignore`): pesa 1,4 GB.
 
----
-
-## 🎯 Características Principales
-
-- ✅ **Arquitectura modular** — 5 scripts independientes (validate, fetch, translate, publish, orchestrator)
-- ✅ **Estado persistente** — JSONs intermedios permiten recovery si algo falla
-- ✅ **Filtro de antigüedad >7d** — Descarta items con pubDate > 7 días para no publicar noticias añejas si un feed queda congelado
-- ✅ **Auditoría de feeds** — `00_validate_feeds.py` valida HTTP + parseo + frescura antes de incorporar fuentes nuevas
-- ✅ **Deduplicación** — Elimina items repetidos por URL o título normalizado (algunos feeds duplican entries)
-- ✅ **Cleanup automático** — Borra archivos > 30 días (semanal, domingos 6 AM)
-- ✅ **Sin dependencias complejas** — Python stdlib + feedparser + httpx
-- ✅ **Fácil de extender** — Agregar nuevas categorías o fuentes es trivial
-- ✅ **100% automatizable** — Diseñado para cronjobs (Hermes Agent / cron)
-- ✅ **Doble entrega** — Texto formateado + audio voice bubble (barra de progreso)
-
----
-
-## 💡 Motivación: ¿Por qué este proyecto?
-
-Este sistema nació de un problema real: **durante 2 semanas intentamos configurar un cronjob simple que enviara noticias y audio a Telegram, y siempre fallaba**.
-
-### Los Problemas que Enfrentamos
-
-| Intento | Problema | Resultado |
-|---------|----------|-----------|
-| **Cronjob directo con LLM** | El agente del cronjob resumía las noticias en lugar de enviar el contenido completo | ❌ Llegaba un resumen genérico, no las noticias |
-| **Cronjob con script + deliver** | El output del script no se capturaba correctamente | ❌ Telegram recibía solo "✅ Workflow completado" |
-| **Audio TTS en cronjob** | El audio se generaba pero no se enviaba como voice bubble | ❌ Llegaba como archivo adjunto, no como nota de voz |
-| **Scripts acoplados** | Todo en un solo script — si fallaba algo, había que reiniciar desde cero | ❌ Sin recovery, sin debugging posible |
-| **Sin estado persistente** | No había forma de saber en qué paso falló | ❌ Imposible de debuggear |
-
-### La Solución: Arquitectura Modular con Orquestador
-
-En lugar de luchar contra el sistema de cronjobs, **separamos el workflow en 3 pasos independientes + 1 orquestador**:
-
-```
-Cronjob → orchestrator.py → [01_fetch → 02_translate → 03_publish]
-                                    ↓
-                            Cada paso escribe a disco
-                                    ↓
-                            03_publish envía directo a Telegram
-```
-
-**Resultado:**
-- ✅ **Cronjob simple** — Solo ejecuta el orchestrator (sin entrega a Telegram)
-- ✅ **03_publish.py envía directo** — Usa `hermes send` directamente (voice bubble perfecto)
-- ✅ **Estado persistente** — Cada paso guarda su output en disco (JSONs intermedios)
-- ✅ **Recovery posible** — Si el paso 2 falla, el paso 1 ya está guardado
-- ✅ **Debugging fácil** — Logs por paso, sabés exactamente dónde falló
-- ✅ **30-40 segundos** — Workflow completo, sin timeouts
-
-### Lección Aprendida
-
-> **No uses un agente de cronjob para tareas complejas con side-effects (enviar a Telegram, generar audio).**
->
-> **En su lugar:**
-> 1. El cronjob ejecuta un orchestrator (sin entrega)
-> 2. El último paso del workflow envía directamente (con `hermes send` o API nativa)
-> 3. Cada paso escribe a disco para recovery y debugging
-
-Esta arquitectura lleva **producción desde Junio 2026** y funciona perfectamente todos los días.
-
----
-
-## 🚀 Quick Start
-
-### Requisitos
-
-| Requisito | Versión | Notas |
-|-----------|---------|-------|
-| Python | 3.11+ | macOS / Linux / Windows |
-| macOS | — | Para TTS nativo (`say`) o usar Edge TTS / Piper |
-| Ollama | — | Opcional, para LLM cloud (Qwen, Gemini, Kimi) |
-| Telegram Bot | — | Token para envío automático |
-
-### Instalación
+## Cómo se lanza
 
 ```bash
-# 1. Clonar repositorio
-git clone https://github.com/davinson-pezo/hermes-morning-briefing.git
-cd hermes-morning-briefing
+cd ~/Hermes_docs/news-local
 
-# 2. Instalar dependencias
-pip install -r requirements.txt
+# 1) Arrancar el motor de traduccion (llama-server en el puerto 8092)
+scripts/lanzar_servidor.sh
 
-# 3. Configurar
-cp config.example.yaml config.yaml
-# Editar config.yaml con tus RSS feeds y preferencias
+# 2) Pipeline completo: fetch -> translate -> publish
+python3 scripts/orchestrator.py --date 20261201
 
-# 4. Probar workflow completo
-python3 scripts/orchestrator.py
+# o los pasos por separado:
+python3 scripts/01_fetch_news.py      --date 20261201   # RSS + clima
+python3 scripts/02_translate_local.py --date 20261201   # traduccion local
+python3 scripts/03_publish.py         --date 20261201   # markdown + nota de voz
 ```
 
-### Ejecución Manual
+Sin `--date` se usa la fecha de hoy. `orchestrator.py` comprueba que `llama-server` responde en
+`127.0.0.1:8092` y, si no, lo arranca solo antes de empezar.
 
-```bash
-# Workflow completo (hoy)
-python3 scripts/orchestrator.py
+## El paso de traducción: ingeniería para un modelo pequeño
 
-# Workflow completo (fecha específica)
-python3 scripts/orchestrator.py --date 20260601
+El punto delicado es traducir con un modelo de 2B, que es pequeño y **"un poco tonto"**: no sostiene
+contratos rígidos de JSON ni cadenas de instrucciones largas. El diseño lo asume como premisa y crea
+un flujo muy estructurado para que no se equivoque:
 
-# O pasos individuales
-python3 scripts/01_fetch_news.py --date 20260601
-python3 scripts/02_translate_news.py --date 20260601
-python3 scripts/03_publish.py --date 20260601
+1. **Una cosa por llamada.** Primero se intenta agrupar (una llamada por categoría); si el modelo no
+   lo sostiene, se cae a una llamada por noticia; y como último recurso fiable, una llamada que
+   traduce el bloque "titular. resumen" y se separa en código. La estrategia se **calibra sola** con
+   la primera categoría y queda anotada en el informe.
+2. **Texto plano, nunca JSON.** La respuesta entera es el resultado; nada de llaves ni listas.
+3. **Orden corta e imperativa**, en una línea.
+4. **Un ejemplo dentro del propio encargo**, de la *forma* deseada (neutro y de otro tema, para que
+   no se cuele en las noticias).
+5. **Porteros después de cada llamada.** Si la respuesta no pasa, se **repite** (hasta 3-4 intentos,
+   con escalada de temperatura). Motivos habituales:
+   - `orden`: la respuesta trae texto de la propia orden ("titular traducido", "original:", ...).
+   - `idioma`: la respuesta no está en español.
+   - `sin_traducir`: se parece demasiado al original extranjero.
+   - `vacio`: respuesta vacía.
+   - `bucle`: un bloque de palabras aparece repetido.
+   - `largo` / `corto`: fuera del rango sensato para el campo.
+6. **Temperatura baja y `max_tokens` acotado** por tarea (titular 0,1; resumen 0,2; bloque 0,2...).
 
-# Limpieza manual (dry-run)
-python3 scripts/cleanup_old_files.py --dry-run
+Antes de validar, la respuesta se **limpia en código**: etiquetas iniciales, comillas y cualquier
+frase que sea copia del ejemplo.
 
-# Limpieza manual (real)
-python3 scripts/cleanup_old_files.py
+### El guion no llama al modelo
 
-# Auditar feeds RSS (HTTP + parseo + frescura, antes de añadir feeds nuevos)
-python3 scripts/00_validate_feeds.py                  # solo feeds actuales
-python3 scripts/00_validate_feeds.py --candidates     # + candidatos a probar
-python3 scripts/00_validate_feeds.py --days 14        # umbral personalizado
+El texto que se locuta **no lo redacta el modelo**. Se cose en código con el titular ya traducido
+delante de su resumen, y se limpia también en código: paréntesis fuera, listas de temas convertidas
+en prosa, conectores variados (para no repetir el mismo encabezando todas las segundas noticias),
+duplicaciones como "de quinta generación de la generación" fuera y **tildes intactas**. El script es
+`scripts/generar_guion.py` y tarda **menos de un segundo**, porque no habla con el modelo.
+
+## Nota de voz y el límite de la onda en Telegram
+
+La voz es **`es-ES-XimenaNeural`** (edge-tts); el audio sale en OGG/Opus mono.
+
+Detalle aprendido: **Telegram solo dibuja la onda de una nota de voz si el fichero es pequeño.** En
+las pruebas, un audio de **799 KB llegó con onda** y uno de **1,7 MB llegó con la barra plana**. La
+vía medida para meter un guion largo entero en una sola nota es **recomprimir a 16 kbps mono con
+perfil de voz** (`-application voip`), que deja audios de **~7 minutos en ~900 KB**. El pipeline por
+defecto mantiene 32 kbps y, si el fichero se pasa del límite (~1 MB), baja el bitrate o parte el
+guion en varias notas.
+
+## Resultados medidos (1 de diciembre de 2026)
+
+Primera pasada completa: 16 noticias (2 por categoría, 8 categorías), sin enviar nada a Telegram.
+Informe detallado en `data/logs/translate_local_20261201.json`.
+
+| Métrica | Local (diseño nuevo) | Diseño viejo (JSON, 1 llamada) |
+|---|---|---|
+| Noticias procesadas | 16 | 14 |
+| Con texto plantilla del enunciado | 0 | 8 |
+| Titulares sin traducir (en inglés) | 1 | 3 |
+| Resúmenes en inglés | 0 | 1 |
+| Resúmenes en bucle | 0 | 1 |
+
+- Llamadas al modelo: **38 de traducción + 6 de calibración**, con 16 reintentos incluidos.
+- Estrategia que acabó usándose: **bloque** (la agrupada y la de dos campos no pasaron la calibración).
+- **14 de 16** noticias quedaron con titular y resumen limpios; 2 con algún campo de respaldo.
+- **La primera pasada completa tardó 226 segundos** para 16 noticias (fetch 6 s, traducción 28 s,
+  publicación 192 s; la generación de audio domina el último paso).
+
+## Límites conocidos del modelo de 2B
+
+No se esconden:
+
+- Se le cuelan **anglicismos**: aparecen palabras como *"firm"* o *"mice"* dentro de frases en español.
+- Algún **titular se queda sin traducir** (el caso medido: la noticia de Burundi/Kabila aguantó los
+  cuatro intentos en inglés; se conserva el original antes que inventar una traducción).
+- **Duplicaciones** y, de vez en cuando, alguna **ensalada de palabras**.
+- Nombres propios y posesivos ingleses a veces se resisten.
+
+Son defectos del modelo, no del código: lo que no se puede arreglar en código se acepta y se anota
+en el informe de la pasada.
+
+## Estructura del proyecto
+
+```
+news-local/
+  README.md
+  config.yaml              fuentes RSS, clima, TTS, motor LLM y rutas
+  requirements.txt
+  models/                  salamandra-2b-instruct.Q4_K_M.gguf  (1,4 GB, NO versionado)
+  scripts/
+    lanzar_servidor.sh     arranca llama-server (:8092)
+    orchestrator.py        ejecuta los tres pasos en orden
+    01_fetch_news.py       RSS + clima
+    02_translate_local.py  traduccion y resumen con el modelo local
+    03_publish.py          markdown + nota de voz
+    generar_guion.py       monta el guion de la nota (sin modelo, < 1 s)
+    llm_client.py          cliente HTTP de una sola llamada en texto plano
+    hermes_shim.sh         red de seguridad que bloquea 'hermes send'
+  data/                    GENERADO: raw/, translated/, logs/  (NO versionado)
+  output/                  GENERADO: markdown/, audio/, voicenotes/  (NO versionado)
 ```
 
-### Automatizar con Hermes Cron
+## Configuración
 
-```bash
-# Morning Briefing (Lun-Vie 8:00 AM)
-hermes cron add morning_briefing \
-  --schedule "0 8 * * 1-5" \
-  --script ~/path/to/news/scripts/orchestrator.py \
-  --deliver local
-
-# Cleanup semanal (Domingos 6:00 AM)
-hermes cron add news_cleanup \
-  --schedule "0 6 * * 0" \
-  --script ~/path/to/news/scripts/cleanup_old_files.py \
-  --deliver local
-```
-
-**Nota:** El envío a Telegram lo hace el script `03_publish.py` directamente (no el cronjob).
-
----
-
-## 📁 Estructura del Proyecto
-
-```
-hermes-morning-briefing/
-├── config.yaml                  # Configuración central
-├── requirements.txt             # Dependencias Python
-├── README.md                    # Este archivo
-│
-├── scripts/
-│   ├── orchestrator.py          # Orquestador principal (ejecuta secuencia)
-│   ├── 00_validate_feeds.py     # Auditoría de feeds (HTTP + parseo + frescura)
-│   ├── 01_fetch_news.py         # Fetch RSS + clima (con filtro de antigüedad >7d)
-│   ├── 02_translate_news.py     # Traducción con LLM (Qwen/Gemini)
-│   ├── 03_publish.py            # Generar audio + enviar a Telegram
-│   └── cleanup_old_files.py     # Limpieza semanal (retención)
-│
-├── data/                        # Estado intermedio (auto-limpiable)
-│   ├── raw/                     # JSON crudo (retención: 7 días)
-│   ├── translated/              # JSON traducido + audio script (7 días)
-│   └── logs/                    # Logs de ejecución (30 días)
-│
-└── output/                      # Resultados finales
-    ├── markdown/                # Briefings .md (30 días)
-    └── audio/                   # Audios .ogg + guiones .txt (30 días)
-```
-
----
-
-## ⚙️ Configuración
-
-### RSS Feeds (`config.yaml`)
-
-```yaml
-rss_feeds:
-  INTERNACIONALES:
-    - https://feeds.bbci.co.uk/news/world/rss.xml
-    - https://rss.nytimes.com/services/xml/rss/nyt/World.xml
-  
-  ALEMANIA:
-    - https://www.spiegel.de/schlagzeilen/index.rss
-    - https://www.handelsblatt.com/contentexport/feed/top-themen
-  
-  CIENCIA:
-    - https://rss.sciencedaily.com/all.xml
-    - https://www.nature.com/nature.rss
-  
-  BIOTECNOLOGÍA:
-    - https://rss.sciencedaily.com/mostpopular.xml
-  
-  TECNOLOGÍA:
-    - https://www.xataka.com/rss
-    - https://es.gizmodo.com/rss
-  
-  IA / MACHINE LEARNING:
-    - https://arxiv.org/rss/cs.AI
-    - https://huggingface.co/blog/feed.xml
-  
-  DESARROLLO:
-    - https://github.blog/feed/
-    - https://stackoverflow.blog/feed/
-```
-
-### Modelo LLM
-
-Por defecto usa **Qwen 3.5 Cloud** vía Ollama:
+`config.yaml` reúne las fuentes RSS, la ubicación y la API del clima, el motor y la voz de TTS, el
+endpoint del modelo local y las rutas. No contiene claves API (no hacen falta). Los parámetros clave
+del modelo local:
 
 ```yaml
 llm:
-  provider: "qwen3.5:cloud"
-  temperature: 0.3  # Bajo para traducciones consistentes
-  max_tokens: 2000
-  timeout_seconds: 90
+  provider: "llamacpp"
+  endpoint: "http://127.0.0.1:8092"
+  model: "salamandra-2b"
+  gguf: "models/salamandra-2b-instruct.Q4_K_M.gguf"
+  reintentos: 3
+  limite_por_categoria: 2
 ```
 
-**Alternativas:**
-- `gemini-3-flash-preview:latest` (Ollama Cloud)
-- `kimi-k2.6:cloud` (Ollama Cloud)
-- `gemini-2.0-flash` (Google API directa)
+## Requisitos
 
-### Audio TTS
+- macOS con `llama-server` (llama.cpp), `edge-tts` y `ffmpeg` disponibles.
+- Python 3 con **solo biblioteca estándar** (no hay dependencias pip obligatorias; ver
+  `requirements.txt`).
 
-Por defecto usa macOS `say` con voz `Monica`:
+## Envío a Telegram
 
-```yaml
-tts:
-  provider: "macos_say"  # macos_say, edge, openai, piper
-  voice: "Monica"        # macOS: Monica, Diego, Paulina
-  output_format: "ogg"   # ogg para Telegram voice bubble
-  audio_params:
-    codec: "libopus"
-    bitrate: "32k"
-    sample_rate: 48000   # 48kHz para Telegram
-    channels: 1          # mono
-```
+Desactivado por defecto: el briefing y la ruta del audio se guardan en `output/voicenotes/` y nada
+sale de la máquina. Para activarlo de verdad, `export BRIEFING_TELEGRAM=1`. `scripts/hermes_shim.sh`
+es una segunda red de seguridad que bloquea cualquier llamada a `hermes send`.
 
-**Alternativas:**
-- `edge-tts` — Gratis, múltiples voces (ej: `es-MX-DaliaNeural`)
-- `openai-tts` — Pago, alta calidad
-- `piper-tts` — Local, open source
+## Procedencia
 
-### Telegram
+Este repositorio es la edición local del *Hermes Morning Briefing* y sustituye a la edición anterior
+(que traducía con un modelo en la nube). De la edición anterior se **reutiliza, con ajustes mínimos**,
+la recogida RSS y el clima (`01_fetch_news.py`) y el montaje del markdown y de la nota de voz
+(`03_publish.py`); se **rehace por completo** la traducción (`02_translate_local.py`) y el cliente del
+modelo (`llm_client.py`). El historial de git de este repositorio se conserva.
 
-```yaml
-telegram:
-  enabled: true
-  target: "telegram"  # o "telegram:-1001234567890" para canal
-  send_text: true
-  send_audio: true
-  audio_as_voice: true  # true = voice bubble con barra de progreso
-```
+## Autor
 
-### Cleanup (Limpieza Automática)
+Dr. Davinson Pezo — Scientific Consultant
+GitHub: [@davinson-pezo](https://github.com/davinson-pezo) · [dataquorum.net](https://dataquorum.net)
 
-```yaml
-cleanup:
-  enabled: true
-  schedule: "weekly"  # weekly o daily
-  retention_days:
-    data_raw: 7
-    data_translated: 7
-    data_logs: 30
-    output_markdown: 30
-    output_audio: 30
-    output_audio_scripts: 30
-```
-
----
-
-## 📊 Rendimiento
-
-| Métrica | Valor |
-|---------|-------|
-| **Tiempo total** | ~30-40 segundos |
-| **Noticias procesadas** | ~60 originales → ~18 traducidas |
-| **Audio generado** | ~350-400 KB (2-3 minutos) |
-| **Categorías** | 7 (configurables) |
-| **Retención** | 7 días (datos), 30 días (output) |
-
----
-
-## 🏗️ Arquitectura
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    ORCHESTRATOR.PY                          │
-│              (ejecuta en secuencia + maneja errores)        │
-└─────────────────────────────────────────────────────────────┘
-                              │
-        ┌─────────────────────┼─────────────────────┐
-        ▼                     ▼                     ▼
-┌───────────────┐     ┌───────────────┐     ┌───────────────┐
-│  01_fetch     │     │  02_translate │     │   03_publish  │
-│  news.py      │────▶│  news.py      │────▶│   .py         │
-│               │     │               │     │               │
-│ RSS + Clima   │     │ LLM traducción│     │ Audio + Send  │
-│ → JSON raw    │     │ JSON → JSON   │     │ → Telegram    │
-└───────────────┘     └───────────────┘     └───────────────┘
-        │                     │                     │
-        ▼                     ▼                     ▼
-   data/raw/           data/translated/      output/
-   20260601.json       20260601.json         briefing_20260601.ogg
-                                               briefing_20260601.md
-```
-
-**Clave:** Cada paso es independiente y escribe su output a disco. Si el paso 2 falla, el paso 1 ya está guardado y podés debuggear sin reiniciar todo.
-
----
-
-## 🧪 Ejemplo de Output
-
-### Markdown (Telegram)
-
-```markdown
-🎙️ **Hermes Morning Briefing**
-
-Lunes, 1 de junio de 2026 | Jülich, Alemania
-
-☀️ **Clima:** 17.3°C, despejado
-- Máxima: 24.8°C
-- Mínima: 13.6°C
-
----
-
-**INTERNACIONALES**:
-
-1. **Colombia definirá su presidencia entre un senador de izquierda y un rival pro-Trump**
-   El senador Iván Cepeda se enfrentará al abogado Abelardo de la Espriella en la segunda vuelta electoral el próximo 21 de junio.
-   [Más info](https://www.bbc.com/news/articles/c1w2xvwq8g9o?at_medium=RSS&at_campaign=rss)
-
-2. **Trump busca modificar el acuerdo entre Estados Unidos e Irán**
-   Los cambios solicitados por el exmandatario se centran en la seguridad del Estrecho de Ormuz y la eliminación del uranio altamente enriquecido.
-   [Más info](https://www.bbc.com/news/articles/c1w2xve315do?at_medium=RSS&at_campaign=rss)
-
-**ALEMANIA**:
-
-1. **Guerra en Ucrania: Numerosos heridos tras ataques rusos**
-   Impactos de drones y misiles dejaron una docena de heridos, mientras el presidente Zelenski propone iniciar diálogos de paz antes del invierno.
-   [Más info](https://www.spiegel.de/politik/ukraine-krieg-viele-menschen-nach-russischen-angriffen-verletzt-a-bf726c70-2d38-488a-a4a7-149e0f528560#ref=rss)
-
-...
-
----
-🎧 *Nota de voz con el resumen completo a continuación*
-```
-
-### Audio Script (texto plano para TTS)
-
-```
-Buenos días. Es lunes, 1 de junio de 2026.
-En Jülich tenemos diecisiete coma tres grados y el cielo está despejado.
-
-En el panorama internacional, Colombia definirá su presidencia entre
-un senador de izquierda y un rival pro-Trump...
-
-Esto ha sido todo. Que tengas un gran día.
-```
-
----
-
-## 🐛 Troubleshooting
-
-### El LLM no responde
-
-```bash
-# Verificar que Ollama está corriendo
-ollama list
-
-# Probar modelo directamente
-ollama run qwen3.5:cloud "Decí hola"
-
-# Si usás Ollama Cloud, verificar API key
-echo $OLLAMA_API_KEY
-```
-
-### El audio no se genera
-
-```bash
-# Probar TTS manualmente
-say -v Monica "Hola, esto es una prueba" -o test.aiff
-
-# Verificar ffmpeg está instalado
-ffmpeg -version
-```
-
-### Telegram no envía
-
-```bash
-# Probar Hermes send manualmente
-hermes send telegram "Test"
-```
-
-### Error: `tcsetattr: Inappropriate ioctl for device`
-
-**Causa:** Ejecutar en background/cron sin PTY.  
-**Solución:** Los scripts usan API directa, no llaman `hermes chat` directamente.
-
-### Error: `No such file or directory: data/raw/YYYYMMDD.json`
-
-**Causa:** El paso 1 no se ejecutó o falló.  
-**Solución:** Ejecutar `python3 scripts/01_fetch_news.py --date YYYYMMDD` manualmente.
-
-### Audio no se reproduce como voice bubble en Telegram
-
-**Causa:** Formato incorrecto.  
-**Solución:** Verificar que `tts.output_format = "ogg"` y `sample_rate = 48000` en config.yaml.
-
----
-
-## 📈 Logs
-
-Los logs se guardan en `data/logs/YYYYMMDD.log`:
-
-```bash
-# Ver último log
-cat data/logs/$(date +%Y%m%d).log
-
-# Ver todos los logs de la semana
-ls -la data/logs/
-```
-
-**Formato del log:**
-
-```
-[2026-06-01 09:12:42] [INFO] Inicio del workflow - 20260601
-[2026-06-01 09:12:42] [STEP] Paso 1/3: fetch
-[2026-06-01 09:12:47] [SUCCESS] Paso fetch completado
-[2026-06-01 09:12:47] [STEP] Paso 2/3: translate
-[2026-06-01 09:13:08] [SUCCESS] Paso translate completado
-[2026-06-01 09:13:08] [STEP] Paso 3/3: publish
-[2026-06-01 09:13:24] [SUCCESS] Paso publish completado
-[2026-06-01 09:13:24] [SUCCESS] Workflow completado en 42.5s
-```
-
----
-
-## 📝 Versiones
-
-| Versión | Fecha | Cambios |
-|---------|-------|---------|
-| **v1.0.0** | 2026-05-28 | Versión inicial, arquitectura modular con orquestador |
-| **v1.1.0** | 2026-06-01 | Corrección: output completo a Telegram, deliver: local en cronjob |
-| **v1.2.0** | 2026-06-15 | Bugfix CIENCIA/BIOTECNOLOGÍA: feeds muertos detectados (sciencedaily all.xml 376d, mostpopular.xml 404, xataka 404). Filtro de antigüedad >7d en `01_fetch_news.py`. Nuevo `00_validate_feeds.py` para auditar feeds. Deduplicación por URL/título. BIOTECNOLOGÍA: feeds dedicados arXiv q-bio.QM + q-bio.NC. EXCLUDE_KEYWORDS ampliado (dónde ver, en vivo, etc) |
-
----
-
-## 🤝 Contribuciones
-
-¡Las contribuciones son bienvenidas!
-
-1. Fork el repositorio
-2. Crear branch (`git checkout -b feature/nueva-funcionalidad`)
-3. Commit (`git commit -m 'Agregar nueva funcionalidad'`)
-4. Push (`git push origin feature/nueva-funcionalidad`)
-5. Abrir Pull Request
-
----
-
-## 📄 Licencia
-
-MIT License — ver [LICENSE](LICENSE) para detalles.
-
----
-
-## 🙏 Agradecimientos
-
-- **Hermes Agent** — Framework base para automatización
-- **Ollama** — Acceso a modelos LLM cloud
-- **Qwen / Gemini** — Traducciones de alta calidad
-- **Open-Meteo** — API de clima gratis y sin API key
-- **Telegram** — Entrega de briefings (texto + voice bubble)
-
----
-
-## 📬 Contacto
-
-| | |
-|---|---|
-| **Autor** | Dr. Davinson Pezo |
-| **Rol** | Scientific Consultant |
-| **GitHub** | [@davinson-pezo](https://github.com/davinson-pezo) |
-| **Email** | info@dataquorum.net |
-| **Website** | [dataquorum.net](https://dataquorum.net) |
-| **ORCID** | [0000-0001-8978-9498](https://orcid.org/0000-0001-8978-9498) |
-
----
-
-## ☕ ¿Te gusta este proyecto?
-
-Si este workflow te ahorra tiempo cada mañana y querés apoyar el desarrollo, podés invitarme un café:
-
-[![PayPal](https://img.shields.io/badge/Donate-PayPal-blue.svg)](https://paypal.me/dpezo/5EUR)
-
-**PayPal:** `davinson@gmail.com`
-
----
-
-## 🔭 Otros Proyectos del Autor
-
-Mirá mis otros repositorios en GitHub:
-
-| Proyecto | Descripción |
-|----------|-------------|
-| **[mcp-scientific-rag](https://github.com/davinson-pezo/mcp-scientific-rag)** | RAG 100% local para procesar literatura científica con MCP |
-| **[hermes-pixel-ui](https://github.com/davinson-pezo/hermes-pixel-ui)** | Dashboard pixel-art para visualizar sesiones de Hermes Agent |
-| **[jarvis](https://github.com/davinson-pezo/jarvis)** | Asistente de voz AI multi-plataforma inspirado en Iron Man |
-
----
-
-**Hecho con ❤️ en Jülich, Alemania**
-
-*Última actualización: 2026-06-15*
+Licencia: MIT.

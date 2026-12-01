@@ -1,4 +1,12 @@
 #!/usr/bin/env python3
+# ---------------------------------------------------------------------------
+# PROCEDENCIA: copiado de ~/Hermes_docs/news/scripts/01_fetch_news.py
+#   Reutilizado TAL CUAL (recogida RSS + clima open-meteo). Este paso NO usa el
+#   modelo, por eso se copia sin cambios de logica. Solo se han ajustado BASE_DIR
+#   (ahora apunta a news-local) y se han quitado los emojis de los mensajes.
+#   El proyecto antiguo no se modifica.
+# ---------------------------------------------------------------------------
+#!/usr/bin/env python3
 """
 Paso 1: Obtener noticias RSS + clima.
 
@@ -14,10 +22,11 @@ import os
 import sys
 import json
 import re
+import time
 import argparse
 import subprocess
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
@@ -28,7 +37,7 @@ BASE_DIR = Path(__file__).parent.parent
 # Frescura máxima de items (en días). Si un item tiene pubDate más viejo,
 # se descarta para que el briefing NO publique noticias añejas cuando
 # un feed quede congelado. Default 7d.
-MAX_ITEM_AGE_DAYS = 7
+MAX_ITEM_AGE_DAYS = 2
 
 # Feeds RSS por categoría (desde config.yaml)
 # Estructura: {'category': {'feeds': [...], 'sentiment': 'mixed' | 'positive' | 'negative'}}
@@ -41,9 +50,14 @@ RSS_FEEDS = {
         'sentiment': 'mixed',  # Balance 50/50
     },
     'ALEMANIA': {
+        # Sustituidos 2026-06-30 (2º intento): tras verificar, Deutschlandfunk Nachrichten
+        # cubre política internacional desde Alemania, no política interna alemana.
+        # Cambio a fuentes dedicadas a política/economía/sociedad de Alemania:
+        # - ZDF Politik: política alemana pura (CDU, SPD, Grüne, Bundestag, etc.), 20 items, sin fútbol
+        # - n-tv: generalista alemán (economía, política, justicia, crimen) — fútbol filtrado por EXCLUDE_KEYWORDS
         'feeds': [
-            'https://www.spiegel.de/schlagzeilen/index.rss',
-            'https://www.handelsblatt.com/contentexport/feed/top-themen',
+            'https://www.zdf.de/rss/zdf/politik',
+            'https://www.n-tv.de/rss',
         ],
         'sentiment': 'mixed',
     },
@@ -105,6 +119,30 @@ RSS_FEEDS = {
         ],
         'sentiment': 'positive',  # Herramientas, tutoriales, lanzamientos
     },
+    'POLONIA / SEGURIDAD': {
+        # Seguimiento de la tensión Rusia-Polonia-OTAN (añadido 2026-10-03 a petición de Davin).
+        # Feeds verificados ese día: defence24 50 items, tvn24 21, rp.pl 20, notesfrompoland 12.
+        # Preferencia 'negative' porque el objetivo es detectar escaladas (violaciones de
+        # espacio aéreo, sabotaje, alertas), no buenas noticias. Si ninguna noticia coincide
+        # con las palabras clave, el script cae a los items frescos sin filtrar (no deja la
+        # sección vacía).
+        'feeds': [
+            'https://defence24.pl/feed',          # defensa polaca, especializado
+            'https://tvn24.pl/najnowsze.xml',     # última hora en Polonia
+            'https://www.rp.pl/rss_main',         # Rzeczpospolita, política y seguridad
+            'https://notesfrompoland.com/feed/',  # Polonia en inglés
+        ],
+        'sentiment': 'negative',
+        'filter_keywords': [  # al menos 1 debe matchear (case-insensitive)
+            # polaco
+            'wojn', 'wojsk', 'obron', 'bezpieczeństw', 'granic', 'rakiet', 'dron',
+            'rosyjsk', 'rosj', 'putin', 'kaliningrad', 'nato', 'otan', 'armi',
+            'manewr', 'alarm', 'sabota', 'dywersj', 'migrac',
+            # inglés
+            'war', 'military', 'defence', 'defense', 'security', 'border', 'missile',
+            'drone', 'russia', 'russian', 'airspace', 'troops', 'sabotage', 'nuclear',
+        ],
+    },
 }
 
 # ==================== BALANCE 50/50 ====================
@@ -130,6 +168,25 @@ EXCLUDE_KEYWORDS = [
     'premier league', 'la liga', 'champions league',
     # Entretenimiento puro
     'reality show', 'reality', 'telenovela',
+]
+
+# Palabras clave para filtrar noticias ALEMANIA (deben mencionar al menos una)
+# Esto evita que noticias internacionales se cuelen en esta categoría
+ALEMANIA_INCLUDE_KEYWORDS = [
+    # Países y gentilicios
+    'alemania', 'alemán', 'alemana', 'alemanes', 'germany', 'german',
+    # Ciudades principales
+    'berlín', 'berlin', 'múnich', 'munich', 'hamburgo', 'hamburg',
+    'fráncfort', 'frankfurt', 'colonia', 'cologne', 'stuttgart',
+    'düsseldorf', 'dortmund', 'essen', 'leipzig', 'dresden',
+    'bonn', 'nuremberg', 'nürnberg',
+    # Instituciones y políticos
+    'bundestag', 'bundesrat', 'canciller', 'chancellor', 'merkel',
+    'scholz', 'merz', 'baerbock', 'habek', 'lauterbach', 'spahn',
+    'cdu', 'spd', 'grüne', 'fdp', 'afd', 'die linke',
+    # Temas específicos
+    'energiewende', 'autobahn', 'volkswagen', 'bmw', 'mercedes',
+    'siemens', 'deutsche bank', 'lufthansa',
 ]
 
 # Palabras clave para detectar noticias POSITIVAS
@@ -179,75 +236,116 @@ NEGATIVE_KEYWORDS = [
     'renuncia', 'resignation', 'dimisión', 'resigns', 'despido', 'fired',
 ]
 
+# ==================== CLIMA: TRADUCCIÓN ====================
+
+# wttr.in devuelve la descripción del tiempo EN INGLÉS (vocabulario de World Weather Online).
+# Sin traducir, el briefing publicaba cosas como «Clima: 8.0°C - overcast» (visto el 15.10.2026).
+# Las reglas van por orden y la primera que coincide manda (las más específicas primero).
+CONDICION_ES = [
+    ('thunder', 'tormenta'),
+    ('blizzard', 'ventisca'),
+    ('heavy snow', 'nevada fuerte'),
+    ('light snow', 'nevada débil'),
+    ('snow', 'nieve'),
+    ('freezing rain', 'lluvia helada'),
+    ('sleet', 'aguanieve'),
+    ('heavy rain', 'lluvia fuerte'),
+    ('moderate rain', 'lluvia moderada'),
+    ('light rain', 'lluvia débil'),
+    ('patchy rain', 'lluvia intermitente'),
+    ('rain shower', 'chubascos'),
+    ('rain', 'lluvia'),
+    ('drizzle', 'llovizna'),
+    ('mist', 'neblina'),
+    ('fog', 'niebla'),
+    ('overcast', 'cielo cubierto'),
+    ('partly cloudy', 'intervalos nubosos'),
+    ('cloudy', 'nublado'),
+    ('patchy', 'parcialmente nuboso'),
+    ('sunny', 'soleado'),
+    ('clear', 'despejado'),
+    ('clean', 'despejado'),  # wttr.in lo usa para cielo limpio
+]
+
+# Códigos WMO que usa Open-Meteo (weathercode) -> español. Determinista, nunca en inglés.
+WMO_ES = {
+    0: 'despejado', 1: 'mayormente despejado', 2: 'parcialmente nuboso', 3: 'cielo cubierto',
+    45: 'niebla', 48: 'niebla helada',
+    51: 'llovizna débil', 53: 'llovizna moderada', 55: 'llovizna intensa',
+    56: 'llovizna helada', 57: 'llovizna helada intensa',
+    61: 'lluvia débil', 63: 'lluvia moderada', 65: 'lluvia fuerte',
+    66: 'lluvia helada', 67: 'lluvia helada intensa',
+    71: 'nevada débil', 73: 'nevada moderada', 75: 'nevada fuerte', 77: 'granos de nieve',
+    80: 'chubascos débiles', 81: 'chubascos moderados', 82: 'chubascos fuertes',
+    85: 'chubascos de nieve', 86: 'chubascos de nieve fuertes',
+    95: 'tormenta', 96: 'tormenta con granizo', 99: 'tormenta fuerte con granizo',
+}
+
+
+def traducir_condicion(descripcion):
+    """Traduce al español la descripción del tiempo de wttr.in.
+
+    Si no reconoce el texto, devuelve un término genérico EN ESPAÑOL en lugar de dejar
+    pasar el inglés: es preferible «condiciones variables» a «overcast» en el briefing.
+    """
+    if not descripcion:
+        return 'sin datos'
+    d = str(descripcion).lower()
+    for ingles, espanol in CONDICION_ES:
+        if ingles in d:
+            return espanol
+    return 'condiciones variables'
+
+
 # ==================== FUNCIONES ====================
 
 def get_weather():
-    """Obtiene clima actual de Jülich vía Open-Meteo API."""
-    try:
-        result = subprocess.run(
-            [
-                'curl', '-s',
-                'https://api.open-meteo.com/v1/forecast?'
-                'latitude=50.9236&longitude=6.3628'
-                '&current=temperature_2m,weather_code'
-                '&daily=temperature_2m_max,temperature_2m_min'
-                '&timezone=auto&forecast_days=1'
-            ],
-            capture_output=True, text=True, timeout=15
-        )
-        
-        if result.returncode != 0:
-            raise Exception(f"curl failed: {result.stderr}")
-        
-        data = json.loads(result.stdout)
-        current = data.get('current', {})
-        daily = data.get('daily', {})
-        
-        # Mapear weather_code a descripción
-        weather_codes = {
-            0: "despejado",
-            1: "parcialmente nublado",
-            2: "nublado",
-            3: "muy nublado",
-            45: "con niebla",
-            48: "con niebla helada",
-            51: "con llovizna ligera",
-            53: "con llovizna moderada",
-            55: "con llovizna densa",
-            61: "con lluvia ligera",
-            63: "con lluvia moderada",
-            65: "con lluvia fuerte",
-            71: "con nieve ligera",
-            73: "con nieve moderada",
-            75: "con nieve fuerte",
-            80: "con chubascos ligeros",
-            81: "con chubascos moderados",
-            82: "con chubascos fuertes",
-            95: "con tormenta",
-            96: "con tormenta y granizo",
-        }
-        
-        weather_code = current.get('weather_code', 0)
-        condition = weather_codes.get(weather_code, "variable")
-        
-        return {
-            'temp': round(current.get('temperature_2m', 0), 1),
-            'temp_max': round(daily.get('temperature_2m_max', [0])[0], 1),
-            'temp_min': round(daily.get('temperature_2m_min', [0])[0], 1),
-            'condition': condition,
-            'weather_code': weather_code,
-        }
+    """Obtiene clima actual de Jülich intentando varias fuentes (fallback).
     
-    except Exception as e:
-        print(f"⚠️  Error obteniendo clima: {e}")
-        return {
-            'temp': 0,
-            'temp_max': 0,
-            'temp_min': 0,
-            'condition': 'no disponible',
-            'weather_code': -1,
+    Fuentes:
+    1. wttr.in (JSON)
+    2. Open-Meteo (API gratuita, sin key)
+    
+    Si todas fallan, devuelve None.
+    """
+    # Coordenadas aprox Jülich: Lat 50.99, Lon 6.41
+    sources = [
+        {
+            'name': 'wttr.in',
+            'url': 'https://wttr.in/Juelich?format=j1',
+            'parser': lambda data: {
+                'temp': float(data['current_condition'][0]['temp_C']),
+                'temp_max': float(data['weather'][0]['maxtempC']),
+                'temp_min': float(data['weather'][0]['mintempC']),
+                'condition': traducir_condicion(data['current_condition'][0]['weatherDesc'][0]['value']),
+            }
+        },
+        {
+            'name': 'Open-Meteo',
+            'url': 'https://api.open-meteo.com/v1/forecast?latitude=50.99&longitude=6.41&current_weather=true&daily=temperature_2m_max,temperature_2m_min&timezone=auto',
+            'parser': lambda data: {
+                'temp': float(data['current_weather']['temperature']),
+                'temp_max': float(data['daily']['temperature_2m_max'][0]),
+                'temp_min': float(data['daily']['temperature_2m_min'][0]),
+                'condition': WMO_ES.get(int(data['current_weather'].get('weathercode', -1)),
+                                        'condiciones variables'),
+            }
         }
-
+    ]
+    
+    for source in sources:
+        try:
+            result = subprocess.run(
+                ['curl', '-s', '-L', '-A', 'HermesBriefing/1.0', source['url']],
+                capture_output=True, text=True, timeout=15
+            )
+            if result.returncode == 0:
+                data = json.loads(result.stdout)
+                return source['parser'](data)
+        except Exception as e:
+            print(f"  Fuente {source['name']} falló: {e}")
+            
+    return None
 def fetch_rss_feed(url):
     """Descarga y parsea un feed RSS."""
     try:
@@ -268,7 +366,7 @@ def fetch_rss_feed(url):
         return result.stdout
     
     except Exception as e:
-        print(f"⚠️  Error fetching {url}: {e}")
+        print(f"  Error fetching {url}: {e}")
         return None
 
 def parse_rss(xml_content, limit=10):
@@ -312,9 +410,9 @@ def parse_rss(xml_content, limit=10):
                 })
     
     except ET.ParseError as e:
-        print(f"⚠️  Error parseando XML: {e}")
+        print(f"  Error parseando XML: {e}")
     except Exception as e:
-        print(f"⚠️  Error procesando RSS: {e}")
+        print(f"  Error procesando RSS: {e}")
     
     return items
 
@@ -396,6 +494,12 @@ def is_relevant(title, description, category):
         if keyword.lower() in text:
             return False
     
+    # FILTRO ESPECIAL PARA ALEMANIA: debe mencionar algo específicamente alemán
+    if category == 'ALEMANIA':
+        if not any(kw.lower() in text for kw in ALEMANIA_INCLUDE_KEYWORDS):
+            print(f"     Excluida (no es sobre Alemania): {title[:60]}...")
+            return False
+    
     # Excluir títulos muy cortos o muy largos
     if len(title) < 10 or len(title) > 200:
         return False
@@ -450,7 +554,7 @@ def fetch_all_news():
         feeds = config.get('feeds', [])
         sentiment_preference = config.get('sentiment', 'mixed')
         
-        print(f"   📌 {category} (balance: {sentiment_preference})...")
+        print(f"    {category} (balance: {sentiment_preference})...")
         
         all_items = []
         positive_items = []
@@ -469,6 +573,18 @@ def fetch_all_news():
                 if stale_count > 0:
                     print(f"      ⏰ {feed_url.split('/')[2]}: {stale_count}/{len(items)} items descartados (> {MAX_ITEM_AGE_DAYS}d)")
 
+                # Rescate: los feeds de bajo volumen (p.ej. github.blog) pueden no traer
+                # nada en 48 h. Sin esto, la sección quedaría vacía; con el tope antiguo
+                # de 7 días para TODO, el briefing salía con posts de hace casi una semana
+                # (visto el 21.10.2026: DESARROLLO con noticias de 5-7 días). Se cogen solo
+                # los 2 más recientes dentro de la semana, no todo lo viejo.
+                if not fresh_items:
+                    rescate = [it for it in items if is_fresh(it, max_age_days=7)][:2]
+                    if rescate:
+                        print(f"       {feed_url.split('/')[2]}: nada <{MAX_ITEM_AGE_DAYS}d; rescate de los {len(rescate)} más recientes (≤7d)")
+                        fresh_items = rescate
+                        stale_count = 0
+
                 # Filtro de keywords (sólo si la categoría las define)
                 filter_kw = config.get('filter_keywords')
                 if filter_kw:
@@ -476,7 +592,7 @@ def fetch_all_news():
                     # Si ninguna matchea, fallback a los fresh sin filtrar (no dejar sección vacía)
                     items_after_kw = kw_items if kw_items else fresh_items
                     if not kw_items and fresh_items:
-                        print(f"      🔬 {category}: 0/{len(fresh_items)} matchean keywords biotech, fallback")
+                        print(f"       {category}: 0/{len(fresh_items)} matchean keywords biotech, fallback")
                 else:
                     items_after_kw = fresh_items
 
@@ -545,7 +661,7 @@ def fetch_all_news():
             seen_titles.add(title_key)
             unique_items.append(it)
         if len(unique_items) < len(all_items):
-            print(f"      🧹 {len(all_items) - len(unique_items)} duplicados eliminados")
+            print(f"       {len(all_items) - len(unique_items)} duplicados eliminados")
         all_items = unique_items
 
         # Contar por sentimiento para el reporte
@@ -554,11 +670,11 @@ def fetch_all_news():
         neu_count = sum(1 for item in all_items if item.get('sentiment') == 'neutral')
         
         all_news[category] = all_items
-        print(f"      ✓ {len(all_items)} noticias (🟢{pos_count} 🔴{neg_count} ⚪{neu_count})")
+        print(f"       {len(all_items)} noticias ({pos_count} {neg_count} {neu_count})")
     
     # Agregar noticias EXCLUSIVAS de fuentes positivas (Good News)
     # Estas se distribuyen en categorías existentes o crean una nueva
-    print(f"   📰 Obteniendo buenas noticias adicionales...")
+    print(f"    Obteniendo buenas noticias adicionales...")
     good_news_items = []
     
     for feed_url in POSITIVE_NEWS_SOURCES:  # sólo 2 fuentes (2026-06-15)
@@ -577,6 +693,139 @@ def fetch_all_news():
             all_news['CIENCIA'] = all_news['CIENCIA'][:10]  # Mantener límite
             print(f"      + Buenas noticias agregadas a CIENCIA")
     
+    # --- Filtros de calidad (añadidos el 05.11.2026) ---
+    all_news = aplicar_filtros(all_news)
+
+    return all_news
+
+# ==================== FILTROS DE CALIDAD ====================
+# Motivo de cada uno, con la fecha en que se vieron los fallos:
+#  · Ofrecer contenido comercial: el 04 y el 05.11.2026 la sección de tecnología trajo dos
+#    ofertas de auriculares rebajados en Amazon dos días seguidos (como las de LEGO, Anker,
+#    Roborock o Pixel de los días anteriores). La fuente es el RSS de Gizmodo ES, que mezcla
+#    noticias con posts de afiliación, y no había ningún filtro.
+#  · Repetir lo de ayer: mismo problema de fondo, se corta comparando con el crudo anterior.
+#  · Duplicados entre categorías: el 05.11.2026 dos noticias de ScienceDaily entraron a la vez
+#    en CIENCIA y BIOTECNOLOGÍA. La deduplicación de más arriba se reinicia en cada categoría
+#    (seen_urls/seen_titles viven dentro del bucle), así que solo limpiaba dentro de la misma.
+#  · arXiv reemplazos: el 05.11.2026 apareció un paper de mayo porque el feed trae anuncios
+#    de tipo 'replace' (versión nueva de un trabajo viejo), no solo papers nuevos.
+
+RUTA_RAW = Path(__file__).resolve().parent.parent / 'data' / 'raw'
+
+# Señales inequívocas de contenido comercial. Deliberadamente NO se usa la palabra 'precio'
+# a secas: una noticia legítima puede hablar de precios.
+PATRON_COMERCIAL = re.compile(
+    r'mínimo histórico|minimo historico|casi gratis|en amazon|oferta de amazon|'
+    r'descuento del|rebajad|más barat|mas barat|precio más bajo|precio mas bajo|'
+    r'black friday|chollo|cup[oó]n|ahorr[aá]',
+    re.I,
+)
+
+PATRON_ARXIV_VIEJO = re.compile(r'announce type:\s*replace', re.I)
+
+# De lo específico a lo general: si una noticia aparece en dos categorías, se queda en la
+# primera de esta lista. BIOTECNOLOGÍA antes que CIENCIA (comparten fuente), y ALEMANIA o
+# POLONIA antes que INTERNACIONALES, que es el cajón de sastre.
+PRIORIDAD_CATEGORIAS = [
+    'BIOTECNOLOGÍA',
+    'POLONIA / SEGURIDAD',
+    'ALEMANIA',
+    'IA / MACHINE LEARNING',
+    'DESARROLLO',
+    'TECNOLOGÍA',
+    'CIENCIA',
+    'INTERNACIONALES',
+]
+
+
+def _norm_url(u):
+    return (u or '').split('?')[0].split('#')[0].rstrip('/').lower()
+
+
+def _norm_titulo(t):
+    return re.sub(r'\s+', ' ', (t or '').lower()).strip()[:80]
+
+
+def aplicar_filtros(all_news):
+    """Limpia el resultado del recolector antes de guardarlo."""
+    total_inicial = sum(len(v) for v in all_news.values())
+
+    # 1. arXiv: fuera los anuncios que no sean papers nuevos
+    quitados = 0
+    for cat, items in all_news.items():
+        limpios = []
+        for it in items:
+            texto = f"{it.get('title', '')} {it.get('description', '')}"
+            if PATRON_ARXIV_VIEJO.search(texto):
+                quitados += 1
+                continue
+            limpios.append(it)
+        all_news[cat] = limpios
+    if quitados:
+        print(f"       {quitados} anuncio(s) de arXiv descartados (no eran papers nuevos)")
+
+    # 2. TECNOLOGÍA: fuera el contenido comercial
+    if 'TECNOLOGÍA' in all_news:
+        antes = len(all_news['TECNOLOGÍA'])
+        all_news['TECNOLOGÍA'] = [
+            it for it in all_news['TECNOLOGÍA']
+            if not PATRON_COMERCIAL.search(f"{it.get('title', '')} {it.get('description', '')}")
+        ]
+        fuera = antes - len(all_news['TECNOLOGÍA'])
+        if fuera:
+            print(f"       {fuera} oferta(s) comercial(es) descartadas en TECNOLOGÍA")
+
+    # 3. Nada que ya saliera ayer (misma URL o mismo titular)
+    try:
+        ayer = (datetime.now() - timedelta(days=1)).strftime('%Y%m%d')
+        fichero = RUTA_RAW / f"{ayer}.json"
+        if fichero.exists():
+            previo = json.loads(fichero.read_text(encoding='utf-8'))
+            urls_ayer, titulos_ayer = set(), set()
+            for items in previo.get('categories', {}).values():
+                for it in items:
+                    urls_ayer.add(_norm_url(it.get('url')))
+                    titulos_ayer.add(_norm_titulo(it.get('title')))
+            quitados = 0
+            for cat, items in all_news.items():
+                limpios = []
+                for it in items:
+                    if (_norm_url(it.get('url')) in urls_ayer
+                            or _norm_titulo(it.get('title')) in titulos_ayer):
+                        quitados += 1
+                        continue
+                    limpios.append(it)
+                all_news[cat] = limpios
+            if quitados:
+                print(f"       {quitados} noticia(s) que ya salieron ayer")
+        else:
+            print(f"      (sin crudo de ayer: {fichero.name}; no se comprueba repetición)")
+    except Exception as e:
+        print(f"        no se pudo comprobar el día anterior: {e}")
+
+    # 4. Duplicados entre categorías: se queda la más específica
+    vistas_url, vistas_titulo = set(), set()
+    quitados = 0
+    orden = PRIORIDAD_CATEGORIAS + [c for c in all_news if c not in PRIORIDAD_CATEGORIAS]
+    for cat in orden:
+        if cat not in all_news:
+            continue
+        limpios = []
+        for it in all_news[cat]:
+            u, t = _norm_url(it.get('url')), _norm_titulo(it.get('title'))
+            if u in vistas_url or t in vistas_titulo:
+                quitados += 1
+                continue
+            vistas_url.add(u)
+            vistas_titulo.add(t)
+            limpios.append(it)
+        all_news[cat] = limpios
+    if quitados:
+        print(f"       {quitados} noticia(s) repetida(s) entre categorías")
+
+    total_final = sum(len(v) for v in all_news.values())
+    print(f"       filtros aplicados: {total_inicial} → {total_final} noticias")
     return all_news
 
 # ==================== MAIN ====================
@@ -609,19 +858,22 @@ def main():
     timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     
     print("=" * 70)
-    print(f"📰 Hermes Morning Briefing - Paso 1: Fetch RSS + Clima")
+    print(f" Hermes Morning Briefing - Paso 1: Fetch RSS + Clima")
     print(f"   Fecha: {date_str}")
     print(f"   Hora: {timestamp}")
     print("=" * 70)
     
     # 1. Obtener clima
-    print("\n🌤️  Obteniendo clima...")
+    print("\n  Obteniendo clima...")
     weather = get_weather()
-    print(f"   {weather['temp']}°C, {weather['condition']}")
-    print(f"   Máx: {weather['temp_max']}°C | Mín: {weather['temp_min']}°C")
+    if weather:
+        print(f"   {weather['temp']}°C, {weather['condition']}")
+        print(f"   Máx: {weather['temp_max']}°C | Mín: {weather['temp_min']}°C")
+    else:
+        print("     No se pudo obtener el clima, omitiendo sección.")
     
     # 2. Obtener noticias RSS
-    print("\n📰 Obteniendo noticias RSS...")
+    print("\n Obteniendo noticias RSS...")
     news = fetch_all_news()
     
     total_news = sum(len(items) for items in news.values())
@@ -640,15 +892,15 @@ def main():
     with open(output_file, 'w', encoding='utf-8') as f:
         json.dump(output_data, f, indent=2, ensure_ascii=False)
     
-    print(f"\n💾 Guardado en: {output_file}")
+    print(f"\n Guardado en: {output_file}")
     print(f"   Tamaño: {output_file.stat().st_size / 1024:.1f} KB")
     
     # 4. Validar output
     if output_file.stat().st_size < 100:
-        print("\n❌ Error: Archivo output demasiado pequeño")
+        print("\n Error: Archivo output demasiado pequeño")
         return 1
     
-    print("\n✅ Paso 1 completado exitosamente")
+    print("\n Paso 1 completado exitosamente")
     print("=" * 70)
     
     return 0

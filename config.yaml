@@ -1,0 +1,95 @@
+# news-local - Configuracion
+# Proyecto hermano de ~/Hermes_docs/news (briefing antiguo). NO lo modifica: solo copia y adapta.
+# La traduccion se rehace por completo con un modelo local pequeno (Salamandra-2B).
+
+# ==================== RSS FEEDS ====================
+# OJO: lista DOCUMENTAL. Las categorias que de verdad usa el briefing se definen en
+# scripts/01_fetch_news.py (constante RSS_FEEDS). Anadir fuentes aqui no tiene efecto.
+
+rss_feeds:
+  INTERNACIONALES:
+    - https://feeds.bbci.co.uk/news/world/rss.xml
+    - https://rss.nytimes.com/services/xml/rss/nyt/World.xml
+  ALEMANIA:
+    - https://www.zdf.de/rss/zdf/politik
+    - https://www.n-tv.de/rss
+  CIENCIA:
+    - https://phys.org/rss-feed/
+  POLONIA / SEGURIDAD:
+    - https://defence24.pl/rss
+  BIOTECNOLOGÍA:
+    - https://rss.sciencedaily.com/mostpopular.xml
+  TECNOLOGÍA:
+    - https://www.xataka.com/rss
+    - https://es.gizmodo.com/rss
+  IA / MACHINE LEARNING:
+    - https://arxiv.org/rss/cs.AI
+    - https://huggingface.co/blog/feed.xml
+  DESARROLLO:
+    - https://github.blog/feed/
+    - https://stackoverflow.blog/feed/
+
+# ==================== CLIMA ====================
+
+weather:
+  location:
+    name: "Jülich, Alemania"
+    latitude: 50.9236
+    longitude: 6.3628
+    timezone: "Europe/Berlin"
+  api: "https://api.open-meteo.com/v1/forecast"
+
+# ==================== TTS (Text-to-Speech) ====================
+
+tts:
+  # Valores DOCUMENTALES. La voz real se define en scripts/03_publish.py (TTS_VOICE)
+  # y se puede forzar con: export TTS_VOICE=es-ES-ElviraNeural
+  engine: "edge-tts"
+  voice: "es-ES-ElviraNeural"
+  output_format: "ogg"  # ogg para nota de voz
+  audio_params:
+    codec: "libopus"
+    bitrate: "32k"
+    sample_rate: 48000
+    channels: 1
+
+# ==================== TELEGRAM ====================
+# DESACTIVADO a proposito: news-local es una copia de pruebas y no envia nada en
+# nombre del usuario. El briefing simulado se guarda en output/voicenotes/.
+# Para activarlo de verdad: export BRIEFING_TELEGRAM=1 (y que exista 'hermes').
+
+telegram:
+  enabled: false
+  target: "telegram"
+  send_text: false
+  send_audio: false
+
+# ==================== MOTOR DE TRADUCCION LOCAL ====================
+
+llm:
+  provider: "llamacpp"
+  endpoint: "http://127.0.0.1:8092"
+  model: "salamandra-2b"        # alias de llama-server (--alias)
+  gguf: "models/salamandra-2b-instruct.Q4_K_M.gguf"
+  temperature:
+    titular: 0.1
+    resumen: 0.2
+    frase: 0.2
+  max_tokens:
+    titular: 80
+    resumen: 220
+    frase: 90
+  reintentos: 3                 # reintentos por campo si un portero rechaza la respuesta
+  limite_por_categoria: 2       # noticias por categoria (igual que en el briefing antiguo)
+
+# ==================== RUTAS ====================
+
+paths:
+  base: "/Users/davinson/Hermes_docs/news-local"
+  scripts: "./scripts"
+  data_raw: "./data/raw"
+  data_translated: "./data/translated"
+  data_logs: "./data/logs"
+  output_markdown: "./output/markdown"
+  output_audio: "./output/audio"
+  output_voicenotes: "./output/voicenotes"
